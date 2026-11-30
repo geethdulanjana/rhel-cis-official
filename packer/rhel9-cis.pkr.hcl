@@ -123,6 +123,61 @@ from the Terraform SSM keypair. Empty = skip creating the user.
 EOT
 }
 
+# â”€â”€ Image identity: written into the image so Satellite can show which build a
+# host came from (scripts/08-satellite-finalize.sh). Set by cis-image-builder.
+variable "cis_build_id" {
+  type    = string
+  default = ""
+}
+
+variable "cis_preset" {
+  type    = string
+  default = ""
+}
+
+variable "cis_variant" {
+  type        = string
+  default     = ""
+  description = "cvm (regular CVM) or tke (Kubernetes node)."
+}
+
+variable "cis_distro" {
+  type    = string
+  default = ""
+}
+
+# â”€â”€ Satellite. The Red Hat base image is not licensed, so the build CVM registers
+# with Satellite to get packages (scripts/07-satellite-register.sh). All empty =
+# skip, and builds on a licensed base image behave exactly as before. The
+# activation key is passed through PKR_VAR_satellite_activation_key, never on
+# the command line.
+variable "satellite_url" {
+  type    = string
+  default = ""
+}
+
+variable "satellite_org" {
+  type    = string
+  default = ""
+}
+
+variable "satellite_activation_key" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "satellite_client_packages" {
+  type        = string
+  default     = ""
+  description = "Space separated packages to install after registering (scan and remote-execution agents)."
+}
+
+variable "satellite_required" {
+  type        = string
+  default     = "1"
+  description = "1 = fail the build if Satellite registration fails."
+}
 # ─────────────────────────────────────────────────────────────────────────────
 # SOURCE — Defines the temporary CVM that Packer will create
 # ─────────────────────────────────────────────────────────────────────────────
@@ -236,6 +291,22 @@ build {
     ]
   }
 
+  # Step 2b: Register the build CVM with Satellite so dnf has repositories (the
+  # Red Hat base image is not licensed). No-op unless satellite_url, satellite_org
+  # and satellite_activation_key are all set. The identity is removed again just
+  # before the snapshot (Step 4c).
+  provisioner "shell" {
+    remote_folder   = "/root"
+    execute_command = "chmod +x {{ .Path }}; {{ .Vars }} bash '{{ .Path }}'"
+    environment_vars = [
+      "SAT_URL=${var.satellite_url}",
+      "SAT_ORG=${var.satellite_org}",
+      "SAT_ACTIVATION_KEY=${var.satellite_activation_key}",
+      "SAT_CLIENT_PACKAGES=${var.satellite_client_packages}",
+      "SAT_REQUIRED=${var.satellite_required}",
+    ]
+    script = "scripts/07-satellite-register.sh"
+  }
   # Step 3: Run the CIS hardening playbook
   provisioner "ansible" {
     playbook_file = "ansible/playbook.yml"
@@ -329,6 +400,22 @@ build {
 
 
 
+  # Step 4c: Write the image identity facts (build id, base image, preset) and
+  # remove this build CVM's Satellite registration, so the image carries no host
+  # identity. The Satellite CA and config stay, so a new node only has to run
+  # `subscription-manager register --org ... --activationkey ...`.
+  provisioner "shell" {
+    remote_folder   = "/root"
+    execute_command = "chmod +x {{ .Path }}; {{ .Vars }} bash '{{ .Path }}'"
+    environment_vars = [
+      "CIS_BUILD_ID=${var.cis_build_id}",
+      "CIS_BASE_IMAGE_ID=${var.source_image_id}",
+      "CIS_PRESET=${var.cis_preset}",
+      "CIS_VARIANT=${var.cis_variant}",
+      "CIS_DISTRO=${var.cis_distro}",
+    ]
+    script = "scripts/08-satellite-finalize.sh"
+  }
   # Step 5: Clean up before snapshot
   #
   # CIS 1.1.2.x hardening mounts /tmp and /var/tmp with noexec. Packer's default
